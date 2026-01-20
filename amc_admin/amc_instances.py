@@ -9,6 +9,7 @@ import pandas as pd
 import requests
 
 from src.config import AmazonConfig
+from src.google_sheets import GoogleSheetsTools
 from src.tools import retry_on_failure, save_df_to_sheets
 
 
@@ -72,13 +73,25 @@ class Instances(AmazonConfig):
             }
             for instance in all_instances
         ]
-            
+        
         logger.info(f"Total instances found: {len(all_instances)}")
         return all_instances
 
 
 if __name__ == "__main__":
-    instances = Instances("eu", "A13V1IB3VIYZZH", "ENTITY1TYA4TTAIQ1T2")
-    instances_data = instances.get_all_amc_instances()
-    df = pd.DataFrame(instances_data)
-    save_df_to_sheets("1ZQKZbCQ5XpFW7cCZj-0D2M00DikgAXx6Ud7BHvjz02A", "AMC Instances", df)
+    sheet_id = "1ZQKZbCQ5XpFW7cCZj-0D2M00DikgAXx6Ud7BHvjz02A"
+    sheet = GoogleSheetsTools(sheet_id)
+    account_list = sheet.read_sheet("AMC Accounts", "A2:C")
+
+    df = pd.DataFrame()
+
+    for account in account_list:
+        marketplace_id = account[2]
+        account_id = account[0]
+
+        instances = Instances("eu", marketplace_id, account_id)
+        instances_data = instances.get_all_amc_instances()
+
+        df = pd.concat([df, pd.DataFrame(instances_data)], ignore_index=True)
+
+    save_df_to_sheets(sheet_id, "AMC Instances", df)
