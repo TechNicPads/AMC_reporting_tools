@@ -1,0 +1,215 @@
+import os
+import sys
+from pathlib import Path
+
+# Add the project root directory to the Python path
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+import logging
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import pandas as pd
+from google.cloud import bigquery
+from src.google_sheets import GoogleSheetsTools
+
+from amc_reports import Workflows
+
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+SHEET_ID = "1ZQKZbCQ5XpFW7cCZj-0D2M00DikgAXx6Ud7BHvjz02A"
+SHEET_NAME = "AMC Instances"
+
+QUERY_PATH = Path(__file__).resolve().parents[1] / "query_final.sql"
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "reports"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# Respect API quotas by limiting concurrent workflows.
+MAX_WORKERS = 2
+POLL_SECONDS = 30
+
+BQ_PROJECT_ID = "patrickscriptproject"
+BQ_DATASET_ID = "amc_data_path_to_converstion"
+
+DATE_RANGE_START = date(2026, 1, 18)
+DATE_RANGE_END = date(2026, 1, 18)
+
+
+def _sanitize_workflow_id(instance_id: str) -> str:
+    suffix = re.sub(r"[^a-zA-Z0-9_\\-]", "_", instance_id)
+    return f"path_to_conversion_{suffix}"[:64]
+
+
+def _parse_instances(rows: List[List[str]]) -> List[Dict[str, str]]:
+    if not rows:
+        return []
+    header = [h.strip() for h in rows[0]]
+    idx = {name.lower(): i for i, name in enumerate(header)}
+
+    def get(row: List[str], key: str) -> Optional[str]:
+        pos = idx.get(key)
+        if pos is None or pos >= len(row):
+            return None
+        return row[pos].strip()
+
+    instances = []
+    for row in rows[1:]:
+        instance_id = get(row, "instanceid")
+        instance_name = get(row, "instancename")
+        marketplace_id = get(row, "marketplaceid")
+        entity_id = get(row, "entityid")
+        if not instance_id or not marketplace_id or not entity_id:
+            continue
+        instances.append(
+            {
+                "instance_id": instance_id,
+                "instance_name": instance_name or instance_id,
+                "marketplace_id": marketplace_id,
+                "entity_id": entity_id,
+            }
+        )
+    return instances
+
+
+def _run_instance(instance: Dict[str, str], sql_query: str) -> str:
+    workflows = Workflows(
+        location="eu",
+        marketplace_id=instance["marketplace_id"],
+        advertiser_id=instance["entity_id"],
+        instance_id=instance["instance_id"],
+    )
+    outputs = []
+    current = DATE_RANGE_START
+    while current <= DATE_RANGE_END:
+        date_str = current.strftime("%Y-%m-%d")
+        next_day = current + timedelta(days=1)
+        workflow_id = f"{_sanitize_workflow_id(instance['instance_id'])}_{current.strftime('%Y%m%d')}"[:64]
+
+        workflows.safe_delete_workflow(workflow_id)
+        workflows.create_workflow(
+            sql_query,
+            workflow_id,
+            time_window_start=date_str,
+            time_window_end=date_str,
+            time_window_timezone="UTC",
+            time_window_type="CUSTOM_DATE_RANGE",
+        )
+        execution = workflows.execute_workflow(
+            workflow_id,
+            time_window_start=f"{date_str}T00:00:00",
+            time_window_end=f"{next_day.strftime('%Y-%m-%d')}T00:00:00",
+            time_window_timezone="Europe/Brussels",
+            time_window_type="EXPLICIT",
+        )
+
+        workflow_execution_id = execution.get("workflowExecutionId")
+        if not workflow_execution_id:
+            raise RuntimeError(f"No workflowExecutionId for {instance['instance_id']}")
+
+        status = None
+        while True:
+            status_info = workflows.get_workflow_execution_status(workflow_execution_id)
+            status = status_info.get("status")
+            if status == "SUCCEEDED":
+                break
+            if status in {"FAILED", "ERROR"}:
+                raise RuntimeError(f"Workflow failed for {instance['instance_id']}: {status_info}")
+            logger.info(
+                "Instance %s date %s status %s. Waiting %s seconds.",
+                instance["instance_id"],
+                date_str,
+                status,
+                POLL_SECONDS,
+            )
+            time.sleep(POLL_SECONDS)
+
+        download_url = workflows.get_download_url(workflow_execution_id).get("downloadUrls", [None])[0]
+        if not download_url:
+            raise RuntimeError(f"No download URL for {instance['instance_id']}")
+
+        df = workflows.download_to_dataframe(download_url, date_str)
+        df.insert(0, "instance_id", instance["instance_id"])
+        df.insert(1, "entity_id", instance["entity_id"])
+        _upload_to_bigquery(df, instance["instance_name"], date_str)
+        workflows.safe_delete_workflow(workflow_id)
+        outputs.append(f"bigquery:{_sanitize_table_name(instance['instance_name'])}:{date_str}")
+
+        current = next_day
+
+    return ", ".join(outputs)
+
+
+def _sanitize_table_name(instance_name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", instance_name.strip()).lower()
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return f"amc_path_to_conversion_{cleaned}"
+
+
+def _upload_to_bigquery(df: pd.DataFrame, instance_name: str, date_value: str) -> None:
+    client = bigquery.Client(project=BQ_PROJECT_ID)
+    table_id = f"{BQ_PROJECT_ID}.{BQ_DATASET_ID}.{_sanitize_table_name(instance_name)}"
+
+    # Ensure table exists before delete/append.
+    try:
+        client.get_table(table_id)
+    except Exception:
+        job_config = bigquery.LoadJobConfig(
+            autodetect=True,
+            write_disposition="WRITE_TRUNCATE",
+        )
+        client.load_table_from_dataframe(df, table_id, job_config=job_config).result()
+
+    advertisers = sorted({str(a) for a in df.get("advertiser", []).dropna().tolist()})
+    if advertisers:
+        delete_sql = f"""
+        DELETE FROM `{table_id}`
+        WHERE `date` = @date_value
+          AND advertiser IN UNNEST(@advertisers)
+        """
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("date_value", "DATE", date_value),
+                bigquery.ArrayQueryParameter("advertisers", "STRING", advertisers),
+            ]
+        )
+        client.query(delete_sql, job_config=job_config).result()
+
+    job_config = bigquery.LoadJobConfig(
+        autodetect=True,
+        write_disposition="WRITE_APPEND",
+    )
+    load_job = client.load_table_from_dataframe(df, table_id, job_config=job_config)
+    load_job.result()
+    logger.info("Uploaded %s rows to %s for date %s", len(df), table_id, date_value)
+
+
+def main() -> None:
+    sheets = GoogleSheetsTools(SHEET_ID)
+    rows = sheets.read_sheet(SHEET_NAME, "A1:G")
+    instances = _parse_instances(rows)
+    if not instances:
+        raise RuntimeError("No instances found in sheet")
+
+    sql_query = QUERY_PATH.read_text()
+    logger.info("Starting %s instances with max_workers=%s", len(instances), MAX_WORKERS)
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        futures = {executor.submit(_run_instance, inst, sql_query): inst for inst in instances}
+        for future in as_completed(futures):
+            inst = futures[future]
+            try:
+                output_path = future.result()
+                logger.info("Saved report for %s to %s", inst["instance_id"], output_path)
+            except Exception as exc:
+                logger.error("Failed for %s: %s", inst["instance_id"], exc)
+
+
+if __name__ == "__main__":
+    main()

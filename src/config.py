@@ -1,5 +1,6 @@
 import logging
 import requests
+import time
 
 from googleapiclient.discovery import build
 from google.api_core import exceptions as google_exceptions
@@ -98,6 +99,7 @@ class AmazonConfig(SecretManager):
     AMAZON_SCOPE = "advertising::campaign_management"
     AMAZON_AUTH_GRANT_URL = "https://{domain}amazon.com/ap/oa"
     AMAZON_TOKEN_URL = "https://api.amazon{domain}/auth/o2/token"
+    _token_cache: Dict[str, Dict[str, float | str]] = {}
 
     def __init__(self, location: str) -> None:
         """
@@ -136,6 +138,12 @@ class AmazonConfig(SecretManager):
             ValueError: If the response doesn't contain an access token
         """
         try:
+            cached = self._token_cache.get(self.location)
+            if cached:
+                expires_at = float(cached.get("expires_at", 0))
+                if time.time() < expires_at:
+                    return str(cached.get("token"))
+
             data = {
                 "grant_type": "refresh_token",
                 "client_id": self.access_secret_version(SECRET_NAMES["CLIENT_ID"]),
@@ -160,7 +168,15 @@ class AmazonConfig(SecretManager):
             
             logger.info("Successfully obtained new access token")
 
-            return token_data["access_token"]
+            access_token = token_data["access_token"]
+            expires_in = float(token_data.get("expires_in", 3600))
+            # Refresh a bit early to avoid edge expiration.
+            self._token_cache[self.location] = {
+                "token": access_token,
+                "expires_at": time.time() + max(expires_in - 60, 0),
+            }
+
+            return access_token
 
         except RequestException as e:
             logger.error(f"Failed to get access token for {self.location} region: {str(e)}")
@@ -178,6 +194,7 @@ class AmazonConfig(SecretManager):
         This method is called when access errors are detected.
         """
         logger.info(f"Refreshing access token for {self.location} region due to access error")
+        self._token_cache.pop(self.location, None)
         self.access_token = self.get_amazon_token()
         logger.info("Access token refreshed successfully")
     
