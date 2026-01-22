@@ -37,6 +37,7 @@ class Workflows(AmazonConfig):
         time_window_end: str,
         time_window_timezone: str = "UTC",
         time_window_type: str = "CUSTOM_DATE_RANGE",
+        custom_parameters: list[dict] = None,
     ):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows"
 
@@ -48,6 +49,9 @@ class Workflows(AmazonConfig):
             "timeWindowStart": time_window_start,
             "timeWindowEnd": time_window_end,
         }
+
+        if custom_parameters:
+            body["inputParameters"] = custom_parameters
 
         response = requests.post(url, headers=self.headers, json=body)
         response.raise_for_status()
@@ -128,8 +132,28 @@ class Workflows(AmazonConfig):
 
 
 if __name__ == "__main__":
-    query_path = Path(__file__).resolve().parents[1] / "query_final.sql"
+    query_path = (
+        Path(__file__).resolve().parents[1]
+        / "queries"
+        / "time_to_conversion.sql"
+    )
     sql_query = query_path.read_text()
+
+    custom_parameters = [
+        {
+            "name": "ad_product_type",
+            "dataType": {
+                "elementDataType": "STRING",
+                "type": "ARRAY"
+            },
+            "defaultValue": [
+                "sponsored_products",
+                "sponsored_brands",
+                "sponsored_display",
+                "DSP"
+            ]
+        }
+    ]
 
     workflows = Workflows(
         location="eu",
@@ -146,6 +170,7 @@ if __name__ == "__main__":
         time_window_end="2025-12-31",
         time_window_timezone="UTC",
         time_window_type="CUSTOM_DATE_RANGE",
+        custom_parameters=custom_parameters
     )
     workflow_execution = workflows.execute_workflow(
         workflow_id,

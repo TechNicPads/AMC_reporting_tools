@@ -18,7 +18,11 @@ ADVERTISER_ID = "ENTITY1TYA4TTAIQ1T2"
 START_DATE = date(2025, 12, 1)
 END_DATE = date(2025, 12, 31)
 
-QUERY_PATH = Path(__file__).resolve().parents[1] / "query_final.sql"
+QUERY_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "queries"
+    / "path_to_conversion_by_campaign_type.sql"
+)
 OUTPUT_PATH = Path(__file__).resolve().parents[1] / "amc_report_etailwirquinfr_2025-12.xlsx"
 
 

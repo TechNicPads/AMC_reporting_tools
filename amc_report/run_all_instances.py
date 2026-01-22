@@ -10,7 +10,6 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from typing import Dict, List, Optional
 
 import pandas as pd
@@ -18,6 +17,7 @@ from google.cloud import bigquery
 from src.google_sheets import GoogleSheetsTools
 
 from amc_reports import Workflows
+from queries.query_datasets import QUERY_DATASETS
 
 
 logging.basicConfig(level=logging.INFO)
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 SHEET_ID = "1ZQKZbCQ5XpFW7cCZj-0D2M00DikgAXx6Ud7BHvjz02A"
 SHEET_NAME = "AMC Instances"
 
-QUERY_PATH = Path(__file__).resolve().parents[1] / "query_final.sql"
+QUERIES_DIR = Path(__file__).resolve().parents[1] / "queries"
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "reports"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -36,15 +36,19 @@ MAX_WORKERS = 2
 POLL_SECONDS = 30
 
 BQ_PROJECT_ID = "patrickscriptproject"
-BQ_DATASET_ID = "amc_data_path_to_converstion"
-
-DATE_RANGE_START = date(2026, 1, 18)
-DATE_RANGE_END = date(2026, 1, 18)
+DATE_RANGE_START = date(2026, 1, 20)
+DATE_RANGE_END = date(2026, 1, 20)
 
 
-def _sanitize_workflow_id(instance_id: str) -> str:
+def _sanitize_query_name(query_name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_\\-]", "_", query_name.strip()).lower()
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned or "query"
+
+
+def _sanitize_workflow_id(instance_id: str, query_name: str) -> str:
     suffix = re.sub(r"[^a-zA-Z0-9_\\-]", "_", instance_id)
-    return f"path_to_conversion_{suffix}"[:64]
+    return f"{_sanitize_query_name(query_name)}_{suffix}"[:64]
 
 
 def _parse_instances(rows: List[List[str]]) -> List[Dict[str, str]]:
@@ -78,7 +82,12 @@ def _parse_instances(rows: List[List[str]]) -> List[Dict[str, str]]:
     return instances
 
 
-def _run_instance(instance: Dict[str, str], sql_query: str) -> str:
+def _run_instance(
+    instance: Dict[str, str],
+    query_name: str,
+    sql_query: str,
+    dataset_id: str,
+) -> str:
     workflows = Workflows(
         location="eu",
         marketplace_id=instance["marketplace_id"],
@@ -90,7 +99,7 @@ def _run_instance(instance: Dict[str, str], sql_query: str) -> str:
     while current <= DATE_RANGE_END:
         date_str = current.strftime("%Y-%m-%d")
         next_day = current + timedelta(days=1)
-        workflow_id = f"{_sanitize_workflow_id(instance['instance_id'])}_{current.strftime('%Y%m%d')}"[:64]
+        workflow_id = f"{_sanitize_workflow_id(instance['instance_id'], query_name)}_{current.strftime('%Y%m%d')}"[:64]
 
         workflows.safe_delete_workflow(workflow_id)
         workflows.create_workflow(
@@ -137,24 +146,40 @@ def _run_instance(instance: Dict[str, str], sql_query: str) -> str:
         df = workflows.download_to_dataframe(download_url, date_str)
         df.insert(0, "instance_id", instance["instance_id"])
         df.insert(1, "entity_id", instance["entity_id"])
-        _upload_to_bigquery(df, instance["instance_name"], date_str)
+        if df.empty:
+            logger.info(
+                "No data for %s (%s) on %s. Skipping upload.",
+                instance["instance_id"],
+                query_name,
+                date_str,
+            )
+        else:
+            _upload_to_bigquery(df, instance["instance_name"], query_name, dataset_id, date_str)
+            outputs.append(
+                f"bigquery:{dataset_id}.{_sanitize_table_name(instance['instance_name'], query_name)}:{date_str}"
+            )
         workflows.safe_delete_workflow(workflow_id)
-        outputs.append(f"bigquery:{_sanitize_table_name(instance['instance_name'])}:{date_str}")
 
         current = next_day
 
     return ", ".join(outputs)
 
 
-def _sanitize_table_name(instance_name: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", instance_name.strip()).lower()
-    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
-    return f"amc_path_to_conversion_{cleaned}"
+def _sanitize_table_name(instance_name: str, query_name: str) -> str:
+    instance_cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", instance_name.strip()).lower()
+    instance_cleaned = re.sub(r"_+", "_", instance_cleaned).strip("_")
+    return f"amc_{_sanitize_query_name(query_name)}_{instance_cleaned}"
 
 
-def _upload_to_bigquery(df: pd.DataFrame, instance_name: str, date_value: str) -> None:
+def _upload_to_bigquery(
+    df: pd.DataFrame,
+    instance_name: str,
+    query_name: str,
+    dataset_id: str,
+    date_value: str,
+) -> None:
     client = bigquery.Client(project=BQ_PROJECT_ID)
-    table_id = f"{BQ_PROJECT_ID}.{BQ_DATASET_ID}.{_sanitize_table_name(instance_name)}"
+    table_id = f"{BQ_PROJECT_ID}.{dataset_id}.{_sanitize_table_name(instance_name, query_name)}"
 
     # Ensure table exists before delete/append.
     try:
@@ -197,18 +222,38 @@ def main() -> None:
     if not instances:
         raise RuntimeError("No instances found in sheet")
 
-    sql_query = QUERY_PATH.read_text()
-    logger.info("Starting %s instances with max_workers=%s", len(instances), MAX_WORKERS)
+    sql_files = sorted(QUERIES_DIR.glob("*.sql"))
+    if not sql_files:
+        raise RuntimeError(f"No SQL files found in {QUERIES_DIR}")
 
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {executor.submit(_run_instance, inst, sql_query): inst for inst in instances}
-        for future in as_completed(futures):
-            inst = futures[future]
-            try:
-                output_path = future.result()
-                logger.info("Saved report for %s to %s", inst["instance_id"], output_path)
-            except Exception as exc:
-                logger.error("Failed for %s: %s", inst["instance_id"], exc)
+    missing = [path.name for path in sql_files if path.name not in QUERY_DATASETS]
+    if missing:
+        raise RuntimeError(f"Missing dataset mapping for: {', '.join(missing)}")
+
+    for sql_path in sql_files:
+        dataset_id = QUERY_DATASETS[sql_path.name]
+        query_name = sql_path.stem
+        sql_query = sql_path.read_text()
+
+        logger.info(
+            "Starting query %s for %s instances with max_workers=%s",
+            query_name,
+            len(instances),
+            MAX_WORKERS,
+        )
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = {
+                executor.submit(_run_instance, inst, query_name, sql_query, dataset_id): inst
+                for inst in instances
+            }
+            for future in as_completed(futures):
+                inst = futures[future]
+                try:
+                    output_path = future.result()
+                    logger.info("Saved report for %s (%s) to %s", inst["instance_id"], query_name, output_path)
+                except Exception as exc:
+                    logger.error("Failed for %s (%s): %s", inst["instance_id"], query_name, exc)
 
 
 if __name__ == "__main__":
