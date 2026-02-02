@@ -1,5 +1,5 @@
 """Mapping of SQL filenames to BigQuery dataset IDs."""
 
 QUERY_DATASETS = {
-    "new_to_brand_gateway_asins.sql": "amc_new_to_brand_gateway_asins"
+    "path_to_conversion_by_campaign_type.sql": "amc_path_to_conversion_by_campaign_type"
 }

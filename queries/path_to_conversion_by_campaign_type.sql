@@ -137,6 +137,7 @@ impressions AS (
 -- gather conversions --
 converted AS (
   SELECT
+    conversion_event_date AS ev_date,
     user_id,
     advertiser,
     MAX(conversion_event_dt) AS conversion_event_dt_last,
@@ -177,13 +178,15 @@ converted AS (
     AND user_id IS NOT NULL 
   GROUP BY
     1,
-    2
+    2,
+    3
 ),
 -- only include impressions that happened before conversion event time --
 filter_impressions AS (
   SELECT
     i.user_id AS imp_user_id,
     c.user_id AS pur_user_id,
+    c.ev_date AS ev_date,
     i.advertiser,
     i.campaign_group,
     i.impressions,
@@ -218,7 +221,7 @@ ranked AS (
     NAMED_ROW(
       'order',
       ROW_NUMBER() OVER (
-        PARTITION BY f.imp_user_id
+        PARTITION BY f.imp_user_id, f.ev_date
         ORDER BY
           f.impression_dt_first,
           f.impression_dt_last desc,
@@ -228,7 +231,8 @@ ranked AS (
       'campaign_group',
       f.campaign_group
     ) AS campaign_order,
-    imp_user_id
+    imp_user_id,
+    ev_date
   FROM
     filter_impressions f
   WHERE
@@ -238,15 +242,18 @@ ranked AS (
 assembled AS (
   SELECT
     ARRAY_SORT(COLLECT(DISTINCT a.campaign_order)) AS path,
-    a.imp_user_id
+    a.imp_user_id,
+    a.ev_date
   FROM
     ranked a
   GROUP BY
-    a.imp_user_id
+    a.imp_user_id,
+    a.ev_date
 ),
 -- dedupe table conversions to represent each row as each user --
 filter_impressions_dedupe AS (
   SELECT
+    ev_date,
     advertiser,
     imp_user_id AS imp_user_id,
     SUM(impressions) AS impressions,
@@ -260,11 +267,12 @@ filter_impressions_dedupe AS (
   FROM
     filter_impressions
   GROUP BY
-    imp_user_id, advertiser
+    ev_date, imp_user_id, advertiser
 ),
 -- assemble impressions and conversions --
 assembled_with_imp_conv AS (
   SELECT
+    a.ev_date AS ev_date,
     advertiser,
     path AS path,
     COUNT(DISTINCT a.imp_user_id) AS reach,
@@ -278,13 +286,14 @@ assembled_with_imp_conv AS (
     SUM(b.ntb_purchases) AS ntb_purchases
   FROM
     assembled a
-    LEFT JOIN filter_impressions_dedupe b ON a.imp_user_id = b.imp_user_id
+    LEFT JOIN filter_impressions_dedupe b ON a.imp_user_id = b.imp_user_id AND a.ev_date = b.ev_date
   GROUP BY
-    path, advertiser
+    ev_date, path, advertiser
 ) 
 
 -- FINAL SELECT
 SELECT
+  ev_date,
   advertiser,
   path,
   reach AS path_occurrences,

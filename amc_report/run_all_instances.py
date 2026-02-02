@@ -36,9 +36,8 @@ MAX_WORKERS = 2
 POLL_SECONDS = 30
 
 BQ_PROJECT_ID = "patrickscriptproject"
-DATE_RANGE_START = date(2026, 1, 20)
-DATE_RANGE_END = date(2026, 1, 20)
-
+DATE_RANGE_START = date(2025, 1, 1)
+DATE_RANGE_END = date(2026, 1, 21)
 
 def _sanitize_query_name(query_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_\\-]", "_", query_name.strip()).lower()
@@ -94,75 +93,63 @@ def _run_instance(
         advertiser_id=instance["entity_id"],
         instance_id=instance["instance_id"],
     )
-    outputs = []
-    current = DATE_RANGE_START
-    while current <= DATE_RANGE_END:
-        date_str = current.strftime("%Y-%m-%d")
-        next_day = current + timedelta(days=1)
-        workflow_id = f"{_sanitize_workflow_id(instance['instance_id'], query_name)}_{current.strftime('%Y%m%d')}"[:64]
+    workflow_id = _sanitize_workflow_id(instance["instance_id"], query_name)
+    workflows.safe_delete_workflow(workflow_id)
+    workflows.create_workflow(
+        sql_query,
+        workflow_id,
+        time_window_start=DATE_RANGE_START.strftime("%Y-%m-%d"),
+        time_window_end=DATE_RANGE_END.strftime("%Y-%m-%d"),
+        time_window_timezone="UTC",
+        time_window_type="CUSTOM_DATE_RANGE",
+    )
+    execution = workflows.execute_workflow(
+        workflow_id,
+        time_window_start=f"{DATE_RANGE_START.strftime('%Y-%m-%d')}T00:00:00",
+        time_window_end=f"{(DATE_RANGE_END + timedelta(days=1)).strftime('%Y-%m-%d')}T00:00:00",
+        time_window_timezone="Europe/Brussels",
+        time_window_type="EXPLICIT",
+    )
 
-        workflows.safe_delete_workflow(workflow_id)
-        workflows.create_workflow(
-            sql_query,
-            workflow_id,
-            time_window_start=date_str,
-            time_window_end=date_str,
-            time_window_timezone="UTC",
-            time_window_type="CUSTOM_DATE_RANGE",
+    workflow_execution_id = execution.get("workflowExecutionId")
+    if not workflow_execution_id:
+        raise RuntimeError(f"No workflowExecutionId for {instance['instance_id']}")
+
+    status = None
+    while True:
+        status_info = workflows.get_workflow_execution_status(workflow_execution_id)
+        status = status_info.get("status")
+        if status == "SUCCEEDED":
+            break
+        if status in {"FAILED", "ERROR"}:
+            raise RuntimeError(f"Workflow failed for {instance['instance_id']}: {status_info}")
+        logger.info(
+            "Instance %s query %s status %s. Waiting %s seconds.",
+            instance["instance_id"],
+            query_name,
+            status,
+            POLL_SECONDS,
         )
-        execution = workflows.execute_workflow(
-            workflow_id,
-            time_window_start=f"{date_str}T00:00:00",
-            time_window_end=f"{next_day.strftime('%Y-%m-%d')}T00:00:00",
-            time_window_timezone="Europe/Brussels",
-            time_window_type="EXPLICIT",
+        time.sleep(POLL_SECONDS)
+
+    download_url = workflows.get_download_url(workflow_execution_id).get("downloadUrls", [None])[0]
+    if not download_url:
+        raise RuntimeError(f"No download URL for {instance['instance_id']}")
+
+    df = workflows.download_to_dataframe(download_url, DATE_RANGE_START.strftime("%Y-%m-%d"))
+    df.insert(0, "instance_id", instance["instance_id"])
+    df.insert(1, "entity_id", instance["entity_id"])
+    if df.empty:
+        logger.info(
+            "No data for %s (%s). Skipping upload.",
+            instance["instance_id"],
+            query_name,
         )
+    else:
+        _upload_to_bigquery(df, instance["instance_name"], query_name, dataset_id)
+    workflows.safe_delete_workflow(workflow_id)
 
-        workflow_execution_id = execution.get("workflowExecutionId")
-        if not workflow_execution_id:
-            raise RuntimeError(f"No workflowExecutionId for {instance['instance_id']}")
-
-        status = None
-        while True:
-            status_info = workflows.get_workflow_execution_status(workflow_execution_id)
-            status = status_info.get("status")
-            if status == "SUCCEEDED":
-                break
-            if status in {"FAILED", "ERROR"}:
-                raise RuntimeError(f"Workflow failed for {instance['instance_id']}: {status_info}")
-            logger.info(
-                "Instance %s date %s status %s. Waiting %s seconds.",
-                instance["instance_id"],
-                date_str,
-                status,
-                POLL_SECONDS,
-            )
-            time.sleep(POLL_SECONDS)
-
-        download_url = workflows.get_download_url(workflow_execution_id).get("downloadUrls", [None])[0]
-        if not download_url:
-            raise RuntimeError(f"No download URL for {instance['instance_id']}")
-
-        df = workflows.download_to_dataframe(download_url, date_str)
-        df.insert(0, "instance_id", instance["instance_id"])
-        df.insert(1, "entity_id", instance["entity_id"])
-        if df.empty:
-            logger.info(
-                "No data for %s (%s) on %s. Skipping upload.",
-                instance["instance_id"],
-                query_name,
-                date_str,
-            )
-        else:
-            _upload_to_bigquery(df, instance["instance_name"], query_name, dataset_id, date_str)
-            outputs.append(
-                f"bigquery:{dataset_id}.{_sanitize_table_name(instance['instance_name'], query_name)}:{date_str}"
-            )
-        workflows.safe_delete_workflow(workflow_id)
-
-        current = next_day
-
-    return ", ".join(outputs)
+    return f"bigquery:{dataset_id}.{_sanitize_table_name(instance['instance_name'], query_name)}"
 
 
 def _sanitize_table_name(instance_name: str, query_name: str) -> str:
@@ -176,10 +163,13 @@ def _upload_to_bigquery(
     instance_name: str,
     query_name: str,
     dataset_id: str,
-    date_value: str,
 ) -> None:
     client = bigquery.Client(project=BQ_PROJECT_ID)
     table_id = f"{BQ_PROJECT_ID}.{dataset_id}.{_sanitize_table_name(instance_name, query_name)}"
+
+    date_column = "ev_date" if "ev_date" in df.columns else "date"
+    if date_column in df.columns:
+        df[date_column] = pd.to_datetime(df[date_column], errors="coerce").dt.date
 
     # Ensure table exists before delete/append.
     try:
@@ -192,15 +182,16 @@ def _upload_to_bigquery(
         client.load_table_from_dataframe(df, table_id, job_config=job_config).result()
 
     advertisers = sorted({str(a) for a in df.get("advertiser", []).dropna().tolist()})
-    if advertisers:
+    dates = sorted({d for d in df.get(date_column, []).dropna().tolist()}) if date_column in df.columns else []
+    if advertisers and dates:
         delete_sql = f"""
         DELETE FROM `{table_id}`
-        WHERE `date` = @date_value
+        WHERE `{date_column}` IN UNNEST(@dates)
           AND advertiser IN UNNEST(@advertisers)
         """
         job_config = bigquery.QueryJobConfig(
             query_parameters=[
-                bigquery.ScalarQueryParameter("date_value", "DATE", date_value),
+                bigquery.ArrayQueryParameter("dates", "DATE", dates),
                 bigquery.ArrayQueryParameter("advertisers", "STRING", advertisers),
             ]
         )
@@ -212,7 +203,7 @@ def _upload_to_bigquery(
     )
     load_job = client.load_table_from_dataframe(df, table_id, job_config=job_config)
     load_job.result()
-    logger.info("Uploaded %s rows to %s for date %s", len(df), table_id, date_value)
+    logger.info("Uploaded %s rows to %s", len(df), table_id)
 
 
 def main() -> None:

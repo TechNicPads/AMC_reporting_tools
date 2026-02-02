@@ -119,7 +119,6 @@ class Workflows(AmazonConfig):
         response.raise_for_status()
 
         df = pd.read_csv(io.StringIO(response.text))
-        df.insert(0, "date", pd.to_datetime(report_date).date())
         return df
 
     def safe_delete_workflow(self, workflow_id: str) -> Optional[dict]:
@@ -135,7 +134,7 @@ if __name__ == "__main__":
     query_path = (
         Path(__file__).resolve().parents[1]
         / "queries"
-        / "time_to_conversion.sql"
+        / "path_to_conversion_by_campaign_type.sql"
     )
     sql_query = query_path.read_text()
 
@@ -166,15 +165,14 @@ if __name__ == "__main__":
     workflow = workflows.create_workflow(
         sql_query,
         workflow_id,
-        time_window_start="2025-12-01",
+        time_window_start="2025-01-01",
         time_window_end="2025-12-31",
         time_window_timezone="UTC",
-        time_window_type="CUSTOM_DATE_RANGE",
-        custom_parameters=custom_parameters
+        time_window_type="CUSTOM_DATE_RANGE"
     )
     workflow_execution = workflows.execute_workflow(
         workflow_id,
-        time_window_start="2025-12-01T00:00:00",
+        time_window_start="2025-01-01T00:00:00",
         time_window_end="2025-12-31T00:00:00",
         time_window_timezone="Europe/Brussels",
         time_window_type="EXPLICIT",
