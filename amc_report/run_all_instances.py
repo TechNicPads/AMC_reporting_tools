@@ -37,7 +37,7 @@ POLL_SECONDS = 30
 
 BQ_PROJECT_ID = "patrickscriptproject"
 DATE_RANGE_START = date(2025, 1, 1)
-DATE_RANGE_END = date(2026, 1, 21)
+DATE_RANGE_END = date(2026, 2, 3)
 
 def _sanitize_query_name(query_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_\\-]", "_", query_name.strip()).lower()
@@ -86,6 +86,7 @@ def _run_instance(
     query_name: str,
     sql_query: str,
     dataset_id: str,
+    custom_parameters: Optional[List[Dict]] = None,
 ) -> str:
     workflows = Workflows(
         location="eu",
@@ -102,6 +103,7 @@ def _run_instance(
         time_window_end=DATE_RANGE_END.strftime("%Y-%m-%d"),
         time_window_timezone="UTC",
         time_window_type="CUSTOM_DATE_RANGE",
+        custom_parameters=custom_parameters,
     )
     execution = workflows.execute_workflow(
         workflow_id,
@@ -222,7 +224,9 @@ def main() -> None:
         raise RuntimeError(f"Missing dataset mapping for: {', '.join(missing)}")
 
     for sql_path in sql_files:
-        dataset_id = QUERY_DATASETS[sql_path.name]
+        query_config = QUERY_DATASETS[sql_path.name]
+        dataset_id = query_config["dataset_id"]
+        custom_parameters = query_config.get("custom_parameters")
         query_name = sql_path.stem
         sql_query = sql_path.read_text()
 
@@ -235,7 +239,7 @@ def main() -> None:
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = {
-                executor.submit(_run_instance, inst, query_name, sql_query, dataset_id): inst
+                executor.submit(_run_instance, inst, query_name, sql_query, dataset_id, custom_parameters): inst
                 for inst in instances
             }
             for future in as_completed(futures):

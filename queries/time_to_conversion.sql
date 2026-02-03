@@ -1,22 +1,6 @@
-/*parameters
-ad_product_type:
-  description: Provide one or more ad product types.
-  dataType:
-    type: ARRAY
-    elementDataType: STRING
-  value:
-    - sponsored_products
-    - sponsored_brands
-    - sponsored_display
-    - DSP
-campaign_id:
-  description: Optional filter by campaign IDs.
-  dataType:
-    type: ARRAY
-    elementDataType: STRING
-  value: []
-*/
+/*Query Template : Time to Conversion*/
 SELECT
+  conversion_event_date AS ev_date,
   advertiser,
   campaign,
   campaign_id_string,
@@ -62,16 +46,9 @@ WHERE
       COALESCE(ad_product_type, 'DSP')
     )
   )
-  AND (
-    CUSTOM_PARAMETER('campaign_id') IS NULL
-    OR CARDINALITY(CUSTOM_PARAMETER('campaign_id')) = 0
-    OR ARRAY_CONTAINS(
-      CUSTOM_PARAMETER('campaign_id'),
-      campaign_id_string
-    )
-  )
 GROUP BY
   1,
   2,
   3,
-  4
+  4,
+  5
