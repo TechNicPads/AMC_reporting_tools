@@ -277,16 +277,11 @@ def main() -> None:
     if not instances:
         raise RuntimeError("No instances found in sheet")
 
-    sql_files = sorted(QUERIES_DIR.glob("*.sql"))
-    if not sql_files:
-        raise RuntimeError(f"No SQL files found in {QUERIES_DIR}")
-
-    missing = [path.name for path in sql_files if path.name not in QUERY_DATASETS]
-    if missing:
-        raise RuntimeError(f"Missing dataset mapping for: {', '.join(missing)}")
-
-    for sql_path in sql_files:
-        query_config = QUERY_DATASETS[sql_path.name]
+    for sql_filename, query_config in QUERY_DATASETS.items():
+        sql_path = QUERIES_DIR / sql_filename
+        if not sql_path.exists():
+            logger.error("SQL file not found: %s", sql_path)
+            continue
         dataset_id = query_config["dataset_id"]
         custom_parameters = query_config.get("custom_parameters")
         query_name = sql_path.stem
