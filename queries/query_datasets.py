@@ -5,18 +5,34 @@ QUERY_DATASETS = {
         "dataset_id": "amc_time_to_conversion",
         "custom_parameters": [
             {
-                "name": "ad_product_type",
+                "name": "tracked",
                 "dataType": {
                     "elementDataType": "STRING",
                     "type": "ARRAY"
                 },
-                "defaultValue": [
-                    "sponsored_products",
-                    "sponsored_brands",
-                    "sponsored_display",
-                    "DSP"
-                ]
+                "defaultValue": []
+            },
+            {
+                "name": "campaign_id",
+                "dataType": {
+                    "elementDataType": "STRING",
+                    "type": "ARRAY"
+                },
+                "defaultValue": []
             }
         ]
+    },
+    
+    "path_to_convversion_by_devices.sql": {
+        "dataset_id": "amc_path_to_convversion_by_devices"
+    },
+    
+    "path_to_conversion_by_campaign_groups.sql": {
+        "dataset_id": "amc_path_to_conversion_by_campaign_groups",
+    },
+    
+    "first_touch.sql": {
+        "dataset_id": "amc_first_touch"
     }
+    
 }

@@ -7,6 +7,8 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import io
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import time
 from typing import Optional
 
@@ -15,19 +17,37 @@ import pandas as pd
 from src.config import AmazonConfig
 
 
+def _build_retry_session(
+    retries: int = 3,
+    backoff_factor: float = 1.0,
+    status_forcelist: tuple = (429, 500, 502, 503, 504),
+) -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=retries,
+        backoff_factor=backoff_factor,
+        status_forcelist=status_forcelist,
+        allowed_methods=["GET", "POST", "DELETE"],
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
 class Workflows(AmazonConfig):
     def __init__(self, location: str, marketplace_id: str, advertiser_id: str, instance_id: str):
         super().__init__(location)
         self.marketplace_id = marketplace_id
         self.advertiser_id = advertiser_id
         self.instance_id = instance_id
+        self.session = _build_retry_session()
 
         self.headers.update({
             "Amazon-Advertising-API-MarketplaceId": self.marketplace_id,
             "Amazon-Advertising-API-AdvertiserId": self.advertiser_id
         })
-
-        pass
 
     def create_workflow(
         self,
@@ -53,32 +73,32 @@ class Workflows(AmazonConfig):
         if custom_parameters:
             body["inputParameters"] = custom_parameters
 
-        response = requests.post(url, headers=self.headers, json=body)
+        response = self.session.post(url, headers=self.headers, json=body)
         response.raise_for_status()
 
         return response.json()
-    
+
     def list_workflows(self):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows"
-        response = requests.get(url, headers=self.headers)
+        response = self.session.get(url, headers=self.headers)
         response.raise_for_status()
 
         return response.json()
-    
+
     def get_workflow(self, workflow_id: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows/{workflow_id}"
-        response = requests.get(url, headers=self.headers)
+        response = self.session.get(url, headers=self.headers)
         response.raise_for_status()
 
         return response.json()
-    
+
     def delete_workflow(self, workflow_id: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows/{workflow_id}"
-        response = requests.delete(url, headers=self.headers)
+        response = self.session.delete(url, headers=self.headers)
         response.raise_for_status()
 
         return response.json()
-    
+
     def execute_workflow(
         self,
         workflow_id: str,
@@ -95,27 +115,27 @@ class Workflows(AmazonConfig):
             "timeWindowType": time_window_type,
             "timeWindowTimeZone": time_window_timezone,
         }
-        response = requests.post(url, headers=self.headers, json=body)
+        response = self.session.post(url, headers=self.headers, json=body)
         response.raise_for_status()
 
         return response.json()
-    
+
     def get_workflow_execution_status(self, workflowExecutionId: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflowExecutions/{workflowExecutionId}"
-        response = requests.get(url, headers=self.headers)
+        response = self.session.get(url, headers=self.headers)
         response.raise_for_status()
 
         return response.json()
-    
+
     def get_download_url(self, workflowExecutionId: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflowExecutions/{workflowExecutionId}/downloadUrls"
-        response = requests.get(url, headers=self.headers)
+        response = self.session.get(url, headers=self.headers)
         response.raise_for_status()
 
         return response.json()
 
     def download_to_dataframe(self, download_url: str, report_date: str) -> pd.DataFrame:
-        response = requests.get(download_url, timeout=300)
+        response = self.session.get(download_url, timeout=300)
         response.raise_for_status()
 
         df = pd.read_csv(io.StringIO(response.text))
@@ -123,7 +143,7 @@ class Workflows(AmazonConfig):
 
     def safe_delete_workflow(self, workflow_id: str) -> Optional[dict]:
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows/{workflow_id}"
-        response = requests.delete(url, headers=self.headers)
+        response = self.session.delete(url, headers=self.headers)
         if response.status_code in {404, 400}:
             return None
         response.raise_for_status()

@@ -2,8 +2,8 @@
 WITH ranked AS (
   SELECT
     NAMED_ROW('device', a.device_type) AS device,
-    a.user_id,
-    a.advertiser
+    a.advertiser,
+    a.user_id
   FROM
     dsp_impressions a
   WHERE
@@ -12,13 +12,13 @@ WITH ranked AS (
 assembled AS (
   SELECT
     ARRAY_SORT(COLLECT(DISTINCT a.device)) AS path,
-    a.user_id,
-    a.advertiser
+    a.advertiser,
+    a.user_id
   FROM
     ranked a
   GROUP BY
-    a.user_id,
-    a.advertiser
+    a.advertiser,
+    a.user_id
 ),
 impressions AS (
   SELECT
@@ -61,8 +61,8 @@ converted AS (
 ),
 assembled_with_imp_conv AS (
   SELECT
-    path,
     a.advertiser,
+    a.path AS path,
     COUNT(DISTINCT a.user_id) AS reach,
     SUM(b.impressions) AS impressions,
     SUM(b.total_cost) / 100000 AS imp_total_cost,
@@ -73,19 +73,16 @@ assembled_with_imp_conv AS (
     SUM(c.total_product_sales) AS sales_amount_brand
   FROM
     assembled a
-    LEFT JOIN impressions b ON a.user_id = b.user_id
-    AND a.advertiser = b.advertiser
-    LEFT JOIN clicks cl ON a.user_id = cl.user_id
-    AND a.advertiser = cl.advertiser
-    LEFT JOIN converted c ON a.user_id = c.user_id
-    AND a.advertiser = c.advertiser
+    LEFT JOIN impressions b ON a.user_id = b.user_id AND a.advertiser = b.advertiser
+    LEFT JOIN clicks cl ON a.user_id = cl.user_id AND a.advertiser = cl.advertiser
+    LEFT JOIN converted c ON a.user_id = c.user_id AND a.advertiser = c.advertiser
   GROUP BY
-    path,
-    a.advertiser
+    a.advertiser,
+    a.path
 )
 SELECT
-  path,
   advertiser,
+  path,
   reach AS path_occurrences,
   impressions,
   imp_total_cost,

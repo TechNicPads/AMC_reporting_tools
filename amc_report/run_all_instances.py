@@ -9,9 +9,10 @@ import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Dict, List, Optional
 
+import requests.exceptions
 import pandas as pd
 from google.cloud import bigquery
 from src.google_sheets import GoogleSheetsTools
@@ -34,10 +35,19 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 # Respect API quotas by limiting concurrent workflows.
 MAX_WORKERS = 2
 POLL_SECONDS = 30
+POLL_TIMEOUT_SECONDS = 1800
+MAX_RETRIES = 3
+RETRY_DELAY_SECONDS = 60
+
+NETWORK_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    ConnectionError,
+    OSError,
+)
 
 BQ_PROJECT_ID = "patrickscriptproject"
-DATE_RANGE_START = date(2025, 1, 1)
-DATE_RANGE_END = date(2026, 2, 3)
+RUN_DATE = date(2026, 3, 12)
 
 def _sanitize_query_name(query_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_\\-]", "_", query_name.strip()).lower()
@@ -87,7 +97,44 @@ def _run_instance(
     sql_query: str,
     dataset_id: str,
     custom_parameters: Optional[List[Dict]] = None,
+    run_date: Optional[date] = None,
 ) -> str:
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            return _run_instance_inner(
+                instance, query_name, sql_query, dataset_id,
+                custom_parameters, run_date,
+            )
+        except NETWORK_ERRORS as exc:
+            if attempt < MAX_RETRIES:
+                logger.warning(
+                    "Network error for %s (%s), attempt %s/%s: %s. Retrying in %ss.",
+                    instance["instance_id"], query_name, attempt, MAX_RETRIES,
+                    exc, RETRY_DELAY_SECONDS,
+                )
+                time.sleep(RETRY_DELAY_SECONDS)
+            else:
+                logger.error(
+                    "Network error for %s (%s), attempt %s/%s: %s. No retries left.",
+                    instance["instance_id"], query_name, attempt, MAX_RETRIES, exc,
+                )
+                raise
+    raise RuntimeError("Unreachable")
+
+
+def _run_instance_inner(
+    instance: Dict[str, str],
+    query_name: str,
+    sql_query: str,
+    dataset_id: str,
+    custom_parameters: Optional[List[Dict]] = None,
+    run_date: Optional[date] = None,
+) -> str:
+    if run_date is None:
+        run_date = RUN_DATE
+    date_range_start = run_date
+    date_range_end = run_date
+
     workflows = Workflows(
         location="eu",
         marketplace_id=instance["marketplace_id"],
@@ -99,16 +146,16 @@ def _run_instance(
     workflows.create_workflow(
         sql_query,
         workflow_id,
-        time_window_start=DATE_RANGE_START.strftime("%Y-%m-%d"),
-        time_window_end=DATE_RANGE_END.strftime("%Y-%m-%d"),
+        time_window_start=date_range_start.strftime("%Y-%m-%d"),
+        time_window_end=date_range_end.strftime("%Y-%m-%d"),
         time_window_timezone="UTC",
         time_window_type="CUSTOM_DATE_RANGE",
         custom_parameters=custom_parameters,
     )
     execution = workflows.execute_workflow(
         workflow_id,
-        time_window_start=f"{DATE_RANGE_START.strftime('%Y-%m-%d')}T00:00:00",
-        time_window_end=f"{(DATE_RANGE_END + timedelta(days=1)).strftime('%Y-%m-%d')}T00:00:00",
+        time_window_start=f"{date_range_start.strftime('%Y-%m-%d')}T00:00:00",
+        time_window_end=f"{(date_range_end + timedelta(days=1)).strftime('%Y-%m-%d')}T00:00:00",
         time_window_timezone="Europe/Brussels",
         time_window_type="EXPLICIT",
     )
@@ -117,8 +164,12 @@ def _run_instance(
     if not workflow_execution_id:
         raise RuntimeError(f"No workflowExecutionId for {instance['instance_id']}")
 
-    status = None
+    poll_start = time.monotonic()
     while True:
+        if time.monotonic() - poll_start > POLL_TIMEOUT_SECONDS:
+            raise RuntimeError(
+                f"Polling timeout ({POLL_TIMEOUT_SECONDS}s) for {instance['instance_id']}"
+            )
         status_info = workflows.get_workflow_execution_status(workflow_execution_id)
         status = status_info.get("status")
         if status == "SUCCEEDED":
@@ -138,9 +189,10 @@ def _run_instance(
     if not download_url:
         raise RuntimeError(f"No download URL for {instance['instance_id']}")
 
-    df = workflows.download_to_dataframe(download_url, DATE_RANGE_START.strftime("%Y-%m-%d"))
+    df = workflows.download_to_dataframe(download_url, date_range_start.strftime("%Y-%m-%d"))
     df.insert(0, "instance_id", instance["instance_id"])
     df.insert(1, "entity_id", instance["entity_id"])
+    df.insert(2, "run_date", run_date)
     if df.empty:
         logger.info(
             "No data for %s (%s). Skipping upload.",
@@ -148,7 +200,7 @@ def _run_instance(
             query_name,
         )
     else:
-        _upload_to_bigquery(df, instance["instance_name"], query_name, dataset_id)
+        _upload_to_bigquery(df, instance["instance_name"], instance["instance_id"], query_name, dataset_id)
     workflows.safe_delete_workflow(workflow_id)
 
     return f"bigquery:{dataset_id}.{_sanitize_table_name(instance['instance_name'], query_name)}"
@@ -163,6 +215,7 @@ def _sanitize_table_name(instance_name: str, query_name: str) -> str:
 def _upload_to_bigquery(
     df: pd.DataFrame,
     instance_name: str,
+    instance_id: str,
     query_name: str,
     dataset_id: str,
 ) -> None:
@@ -172,6 +225,8 @@ def _upload_to_bigquery(
     date_column = "ev_date" if "ev_date" in df.columns else "date"
     if date_column in df.columns:
         df[date_column] = pd.to_datetime(df[date_column], errors="coerce").dt.date
+    if "run_date" in df.columns:
+        df["run_date"] = pd.to_datetime(df["run_date"], errors="coerce").dt.date
 
     # Ensure table exists before delete/append.
     try:
@@ -183,25 +238,29 @@ def _upload_to_bigquery(
         )
         client.load_table_from_dataframe(df, table_id, job_config=job_config).result()
 
-    advertisers = sorted({str(a) for a in df.get("advertiser", []).dropna().tolist()})
-    dates = sorted({d for d in df.get(date_column, []).dropna().tolist()}) if date_column in df.columns else []
-    if advertisers and dates:
+    run_date_val = df["run_date"].iloc[0] if "run_date" in df.columns else None
+    if run_date_val is not None:
         delete_sql = f"""
         DELETE FROM `{table_id}`
-        WHERE `{date_column}` IN UNNEST(@dates)
-          AND advertiser IN UNNEST(@advertisers)
+        WHERE run_date = @run_date
+          AND instance_id = @instance_id
         """
         job_config = bigquery.QueryJobConfig(
             query_parameters=[
-                bigquery.ArrayQueryParameter("dates", "DATE", dates),
-                bigquery.ArrayQueryParameter("advertisers", "STRING", advertisers),
+                bigquery.ScalarQueryParameter("run_date", "DATE", run_date_val),
+                bigquery.ScalarQueryParameter("instance_id", "STRING", str(instance_id)),
             ]
         )
         client.query(delete_sql, job_config=job_config).result()
+        logger.info(
+            "Deleted existing rows for instance_id=%s run_date=%s from %s",
+            instance_id, run_date_val, table_id,
+        )
 
     job_config = bigquery.LoadJobConfig(
         autodetect=True,
         write_disposition="WRITE_APPEND",
+        schema_update_options=[bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION],
     )
     load_job = client.load_table_from_dataframe(df, table_id, job_config=job_config)
     load_job.result()
@@ -209,6 +268,9 @@ def _upload_to_bigquery(
 
 
 def main() -> None:
+    run_date = RUN_DATE
+    logger.info("Running for run_date=%s", run_date.isoformat())
+
     sheets = GoogleSheetsTools(SHEET_ID)
     rows = sheets.read_sheet(SHEET_NAME, "A1:G")
     instances = _parse_instances(rows)
@@ -239,7 +301,7 @@ def main() -> None:
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = {
-                executor.submit(_run_instance, inst, query_name, sql_query, dataset_id, custom_parameters): inst
+                executor.submit(_run_instance, inst, query_name, sql_query, dataset_id, custom_parameters, run_date): inst
                 for inst in instances
             }
             for future in as_completed(futures):
