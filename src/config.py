@@ -190,12 +190,13 @@ class AmazonConfig(SecretManager):
     
     def refresh_access_token(self) -> None:
         """
-        Refresh the access token and update self.access_token.
+        Refresh the access token and update self.access_token and Authorization header.
         This method is called when access errors are detected.
         """
         logger.info(f"Refreshing access token for {self.location} region due to access error")
         self._token_cache.pop(self.location, None)
         self.access_token = self.get_amazon_token()
+        self.headers["Authorization"] = f"Bearer {self.access_token}"
         logger.info("Access token refreshed successfully")
     
     def _is_access_error(self, exception: Exception) -> bool:

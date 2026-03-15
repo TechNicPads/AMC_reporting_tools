@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import io
+import logging
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -15,6 +16,8 @@ from typing import Optional
 import pandas as pd
 
 from src.config import AmazonConfig
+
+logger = logging.getLogger(__name__)
 
 
 def _build_retry_session(
@@ -49,6 +52,15 @@ class Workflows(AmazonConfig):
             "Amazon-Advertising-API-AdvertiserId": self.advertiser_id
         })
 
+    def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+        response = self.session.request(method, url, headers=self.headers, **kwargs)
+        if response.status_code in (401, 403):
+            logger.warning("Auth error (%s) for %s, refreshing token and retrying.", response.status_code, url)
+            self.refresh_access_token()
+            response = self.session.request(method, url, headers=self.headers, **kwargs)
+        response.raise_for_status()
+        return response
+
     def create_workflow(
         self,
         sql_query: str,
@@ -73,31 +85,19 @@ class Workflows(AmazonConfig):
         if custom_parameters:
             body["inputParameters"] = custom_parameters
 
-        response = self.session.post(url, headers=self.headers, json=body)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("POST", url, json=body).json()
 
     def list_workflows(self):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows"
-        response = self.session.get(url, headers=self.headers)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("GET", url).json()
 
     def get_workflow(self, workflow_id: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows/{workflow_id}"
-        response = self.session.get(url, headers=self.headers)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("GET", url).json()
 
     def delete_workflow(self, workflow_id: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows/{workflow_id}"
-        response = self.session.delete(url, headers=self.headers)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("DELETE", url).json()
 
     def execute_workflow(
         self,
@@ -115,24 +115,15 @@ class Workflows(AmazonConfig):
             "timeWindowType": time_window_type,
             "timeWindowTimeZone": time_window_timezone,
         }
-        response = self.session.post(url, headers=self.headers, json=body)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("POST", url, json=body).json()
 
     def get_workflow_execution_status(self, workflowExecutionId: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflowExecutions/{workflowExecutionId}"
-        response = self.session.get(url, headers=self.headers)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("GET", url).json()
 
     def get_download_url(self, workflowExecutionId: str):
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflowExecutions/{workflowExecutionId}/downloadUrls"
-        response = self.session.get(url, headers=self.headers)
-        response.raise_for_status()
-
-        return response.json()
+        return self._request("GET", url).json()
 
     def download_to_dataframe(self, download_url: str, report_date: str) -> pd.DataFrame:
         response = self.session.get(download_url, timeout=300)
@@ -143,7 +134,11 @@ class Workflows(AmazonConfig):
 
     def safe_delete_workflow(self, workflow_id: str) -> Optional[dict]:
         url = self.api_url + f"/amc/reporting/{self.instance_id}/workflows/{workflow_id}"
-        response = self.session.delete(url, headers=self.headers)
+        response = self.session.request("DELETE", url, headers=self.headers)
+        if response.status_code in (401, 403):
+            logger.warning("Auth error (%s) on safe_delete, refreshing token and retrying.", response.status_code)
+            self.refresh_access_token()
+            response = self.session.request("DELETE", url, headers=self.headers)
         if response.status_code in {404, 400}:
             return None
         response.raise_for_status()

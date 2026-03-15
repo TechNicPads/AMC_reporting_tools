@@ -33,7 +33,8 @@ OUTPUT_DIR = Path(__file__).resolve().parents[1] / "reports"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Respect API quotas by limiting concurrent workflows.
-MAX_WORKERS = 2
+MAX_WORKERS = 5
+MAX_QUERY_WORKERS = 9
 POLL_SECONDS = 30
 POLL_TIMEOUT_SECONDS = 1800
 MAX_RETRIES = 3
@@ -47,7 +48,7 @@ NETWORK_ERRORS = (
 )
 
 BQ_PROJECT_ID = "patrickscriptproject"
-RUN_DATE = date(2026, 3, 12)
+RUN_DATE = date(2026, 3, 14)
 
 def _sanitize_query_name(query_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_\\-]", "_", query_name.strip()).lower()
@@ -227,6 +228,11 @@ def _upload_to_bigquery(
         df[date_column] = pd.to_datetime(df[date_column], errors="coerce").dt.date
     if "run_date" in df.columns:
         df["run_date"] = pd.to_datetime(df["run_date"], errors="coerce").dt.date
+    if "frequency_buckets" in df.columns:
+        df["frequency_buckets"] = df["frequency_buckets"].astype(str)
+    for col in ("advertiser", "tracked_asin"):
+        if col in df.columns:
+            df[col] = df[col].astype(str)
 
     # Ensure table exists before delete/append.
     try:
@@ -267,6 +273,42 @@ def _upload_to_bigquery(
     logger.info("Uploaded %s rows to %s", len(df), table_id)
 
 
+def _run_query(
+    sql_filename: str,
+    query_config: Dict,
+    instances: List[Dict[str, str]],
+    run_date: date,
+) -> None:
+    sql_path = QUERIES_DIR / sql_filename
+    if not sql_path.exists():
+        logger.error("SQL file not found: %s", sql_path)
+        return
+    dataset_id = query_config["dataset_id"]
+    custom_parameters = query_config.get("custom_parameters")
+    query_name = sql_path.stem
+    sql_query = sql_path.read_text()
+
+    logger.info(
+        "Starting query %s for %s instances with max_workers=%s",
+        query_name,
+        len(instances),
+        MAX_WORKERS,
+    )
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        futures = {
+            executor.submit(_run_instance, inst, query_name, sql_query, dataset_id, custom_parameters, run_date): inst
+            for inst in instances
+        }
+        for future in as_completed(futures):
+            inst = futures[future]
+            try:
+                output_path = future.result()
+                logger.info("Saved report for %s (%s) to %s", inst["instance_id"], query_name, output_path)
+            except Exception as exc:
+                logger.error("Failed for %s (%s): %s", inst["instance_id"], query_name, exc)
+
+
 def main() -> None:
     run_date = RUN_DATE
     logger.info("Running for run_date=%s", run_date.isoformat())
@@ -277,35 +319,17 @@ def main() -> None:
     if not instances:
         raise RuntimeError("No instances found in sheet")
 
-    for sql_filename, query_config in QUERY_DATASETS.items():
-        sql_path = QUERIES_DIR / sql_filename
-        if not sql_path.exists():
-            logger.error("SQL file not found: %s", sql_path)
-            continue
-        dataset_id = query_config["dataset_id"]
-        custom_parameters = query_config.get("custom_parameters")
-        query_name = sql_path.stem
-        sql_query = sql_path.read_text()
-
-        logger.info(
-            "Starting query %s for %s instances with max_workers=%s",
-            query_name,
-            len(instances),
-            MAX_WORKERS,
-        )
-
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-            futures = {
-                executor.submit(_run_instance, inst, query_name, sql_query, dataset_id, custom_parameters, run_date): inst
-                for inst in instances
-            }
-            for future in as_completed(futures):
-                inst = futures[future]
-                try:
-                    output_path = future.result()
-                    logger.info("Saved report for %s (%s) to %s", inst["instance_id"], query_name, output_path)
-                except Exception as exc:
-                    logger.error("Failed for %s (%s): %s", inst["instance_id"], query_name, exc)
+    with ThreadPoolExecutor(max_workers=MAX_QUERY_WORKERS) as query_executor:
+        query_futures = {
+            query_executor.submit(_run_query, sql_filename, query_config, instances, run_date): sql_filename
+            for sql_filename, query_config in QUERY_DATASETS.items()
+        }
+        for future in as_completed(query_futures):
+            sql_filename = query_futures[future]
+            try:
+                future.result()
+            except Exception as exc:
+                logger.error("Query %s failed: %s", sql_filename, exc)
 
 
 if __name__ == "__main__":
