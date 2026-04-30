@@ -88,10 +88,13 @@ SCOPES = [
 
 
 class SecretManager:
-    def __init__(self, google_project_id: str = "patrickscriptproject") -> None:
-        self.google_project_id = google_project_id
+    PROJECT_ID: str = os.environ.get("GOOGLE_CLOUD_PROJECT", "patrickscriptproject")
 
-    def access_secret_version(self, secret_id: str, version_id: str = "latest") -> str:
+    def __init__(self) -> None:
+        pass
+
+    @staticmethod
+    def access_secret_version(secret_id: str, version_id: str = "latest") -> str:
         """
         Access the value of a secret stored in Secret Manager.
 
@@ -108,13 +111,8 @@ class SecretManager:
             Exception: For other unexpected errors
         """
         try:
-            creds = _credentials_from_application_default_json()
-            if creds is not None:
-                client = secretmanager.SecretManagerServiceClient(credentials=creds)
-            else:
-                _warn_user_adc_if_no_key_file()
-                client = secretmanager.SecretManagerServiceClient()
-            name = f"projects/{self.google_project_id}/secrets/{secret_id}/versions/{version_id}"
+            client = secretmanager.SecretManagerServiceClient()
+            name = f"projects/{SecretManager.PROJECT_ID}/secrets/{secret_id}/versions/{version_id}"
             logger.debug(f"Attempting to access secret: {secret_id}")
             response = client.access_secret_version(request={"name": name})
 
