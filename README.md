@@ -36,7 +36,7 @@ Dans les fichiers `amc_report/run_all_instances.py` et `amc_report/run_all_dates
 
 Le projet lit la liste des instances AMC sur lesquelles lancer les requêtes depuis un fichier Google Sheets. 
 Si vous avez besoin d'ajouter ou modifier des instances, veuillez remplir et mettre à jour le fichier à ce lien : 
-👉 [Lien vers le Google Sheets des instances AMC](https://docs.google.com/spreadsheets/d/XXXXXX/edit?gid=282143144#gid=282143144)
+👉 [Lien vers le Google Sheets des instances AMC](https://docs.google.com/spreadsheets/d/13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw/edit?gid=282143144#gid=282143144)
 
 ---
 
