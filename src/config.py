@@ -54,7 +54,9 @@ SECRET_NAMES: Dict[str, str] = {
     "CLIENT_ID": "amazon_client_id",
     "CLIENT_SECRET": "amazon_client_secret",
     "REFRESH_TOKEN": "amazon_refresh_token_{location}",
-    "SERVICE_ACCOUNT": "tech_service_account"
+    "SERVICE_ACCOUNT": "tech_service_account",
+    "GOOGLE_CLIENT_ID": "google_client_id",
+    "GOOGLE_CLIENT_SECRET": "google_client_secret"
 }
 
 API_PARAMS: Dict[str, Dict[str, str]] = {
@@ -305,7 +307,7 @@ class GoogleCreds(SecretManager):
         _credentials (Optional[service_account.Credentials]): Cached credentials instance
     """
     
-    def __init__(self, api_name: str, api_version: str, scopes: Optional[list[str]] = SCOPES) -> None:
+    def __init__(self, api_name: str, api_version: str, scopes: Optional[list[str]] = None, use_secret_file: bool = False) -> None:
         """
         Initialize GoogleCreds with API details and scopes.
 
@@ -319,11 +321,16 @@ class GoogleCreds(SecretManager):
         """
         if not api_name or not api_version:
             raise ValueError("api_name and api_version must not be empty")
-        
-        super().__init__()
+            
         self.api_name: str = api_name
         self.api_version: str = api_version
         self.scopes: list[str] = [] if not scopes else scopes
+
+        if use_secret_file:
+            self.secret_file = json.loads(self.access_secret_version(SECRET_NAMES["SECRET_FILE"]))
+        else:
+            self.secret_file = None
+
         self._credentials: Optional[service_account.Credentials] = None
 
     def create_credentials(self) -> service_account.Credentials:
@@ -342,13 +349,34 @@ class GoogleCreds(SecretManager):
             return self._credentials
 
         try:
-            service_account_info = eval(self.access_secret_version(SECRET_NAMES["SERVICE_ACCOUNT"]))
+            if self.secret_file:
+            # Use secret file for credentials
+                self._credentials = Credentials(
+                    self.secret_file["access_token"],
+                    refresh_token=self.secret_file["refresh_token"],
+                    client_id=self.access_secret_version(SECRET_NAMES["GOOGLE_CLIENT_ID"]),
+                    client_secret=self.access_secret_version(SECRET_NAMES["GOOGLE_CLIENT_SECRET"]),
+                    token_uri="https://oauth2.googleapis.com/token",
+                    expiry=datetime.datetime.fromtimestamp(self.secret_file["expiresAt"])
+                )
 
-            if not isinstance(service_account_info, dict):
-                raise ValueError("Service account info must be a dictionary")
-                
-            self._credentials = service_account.Credentials.from_service_account_info(service_account_info, scopes=self.scopes)
+                if self._credentials.expired:
+                    print("Tokens expired.")
+                    print("Refresh in progress...")
 
+                    self._credentials.refresh(Request())
+
+                    print("Tokens refreshed.")
+                    print(f"New credentials expire on {self._credentials.expiry}")
+            else:
+                service_account_info = json.loads(self.access_secret_version(SECRET_NAMES["SERVICE_ACCOUNT"]))
+
+                if not isinstance(service_account_info, dict):
+                    raise ValueError("Service account info must be a dictionary")
+                    
+                self._credentials = service_account.Credentials.from_service_account_info(service_account_info, scopes=self.scopes)
+
+            
             logger.info(f"Successfully created credentials for {self.api_name} API")
 
             return self._credentials
