@@ -53,6 +53,9 @@ QUERY_DATASETS = {
 
     "new_to_brand_gateway_asins.sql": {
         "dataset_id": "amc_new_to_brand_gateway_asins"
+    },
+
+    "non_tracked_users.sql": {
+        "dataset_id": "amc_non_tracked_users"
     }
-    
 }
