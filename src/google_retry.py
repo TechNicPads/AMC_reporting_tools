@@ -25,6 +25,8 @@ GOOGLE_TRANSIENT_ERRORS: Tuple[Type[BaseException], ...] = (
     google_api_exceptions.InternalServerError,
     ConnectionResetError,
     BrokenPipeError,
+    TimeoutError,
+    ConnectionError,
 )
 
 

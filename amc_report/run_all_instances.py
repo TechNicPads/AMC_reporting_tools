@@ -34,8 +34,8 @@ OUTPUT_DIR = Path(__file__).resolve().parents[1] / "reports"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Respect API quotas by limiting concurrent workflows.
-MAX_WORKERS = 6
-MAX_QUERY_WORKERS = 9
+MAX_WORKERS = 5
+MAX_QUERY_WORKERS = 10
 POLL_SECONDS = 30
 POLL_TIMEOUT_SECONDS = 1800
 MAX_RETRIES = 3
