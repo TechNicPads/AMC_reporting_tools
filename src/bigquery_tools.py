@@ -37,14 +37,14 @@ SchemaUpdateOption = _bq.SchemaUpdateOption
 SchemaField = _bq.SchemaField
 Table = _bq.Table
 
-DEFAULT_BQ_PROJECT_ID = "patrickscriptproject"
+DEFAULT_BQ_PROJECT_ID = "XXXXXX"
 
 _clients_lock = threading.Lock()
 _clients: Dict[str, Client] = {}
 
 
 def get_bigquery_client(project_id: Optional[str] = None) -> Client:
-    """Return a cached BigQuery client for ``project_id`` (default: patrickscriptproject)."""
+    """Return a cached BigQuery client for ``project_id`` (default: XXXXXX)."""
     pid = project_id or DEFAULT_BQ_PROJECT_ID
     with _clients_lock:
         if pid not in _clients:

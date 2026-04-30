@@ -16,7 +16,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-SHEET_ID = "13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw"
+SHEET_ID = "XXXXXX"
 SHEET_NAME = "AMC Instances"
 
 

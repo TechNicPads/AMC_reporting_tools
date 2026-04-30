@@ -79,7 +79,7 @@ class Instances(AmazonConfig):
 
 
 if __name__ == "__main__":
-    sheet_id = "13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw"
+    sheet_id = "XXXXXX"
     sheet = GoogleSheetsTools(sheet_id)
     account_list = sheet.read_sheet("AMC Accounts", "A2:C")
 

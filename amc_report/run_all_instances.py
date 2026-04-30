@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 # TODO: USER_CONFIG - Mettre à jour avec l'ID de votre propre Google Sheet
-SHEET_ID = "13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw"
+SHEET_ID = "XXXXXX"
 SHEET_NAME = "AMC Instances"
 
 QUERIES_DIR = Path(__file__).resolve().parents[1] / "queries"
@@ -51,7 +51,7 @@ NETWORK_ERRORS = (
 )
 
 # TODO: USER_CONFIG - Mettre à jour avec votre ID de projet Google Cloud
-BQ_PROJECT_ID = "patrickscriptproject"
+BQ_PROJECT_ID = "XXXXXX"
 RUN_DATE = date(2026, 4, 28)
 
 def _sanitize_query_name(query_name: str) -> str:

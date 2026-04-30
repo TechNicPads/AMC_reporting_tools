@@ -244,7 +244,7 @@ class GoogleSheetsTools:
 
 
 if __name__ == "__main__":
-    ss = GoogleSheetsTools("13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw")
+    ss = GoogleSheetsTools("XXXXXX")
   
     df = pd.DataFrame({
         'ColA': [1, 2, 3],

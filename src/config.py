@@ -45,7 +45,7 @@ def _warn_user_adc_if_no_key_file() -> None:
         "GOOGLE_APPLICATION_CREDENTIALS is not set. Google clients (Secret Manager, etc.) "
         "fall back to user Application Default Credentials. That path uses oauth2.googleapis.com "
         "refresh_token and often fails with SSLEOFError on Windows (especially Python 3.14). "
-        "Fix: download a JSON key for your service account (e.g. report-tools@patrickscriptproject.iam.gserviceaccount.com), "
+        "Fix: download a JSON key for your service account (e.g. report-tools@XXXXXX.iam.gserviceaccount.com), "
         "then in PowerShell before running the script: "
         "$env:GOOGLE_APPLICATION_CREDENTIALS='C:\\\\path\\\\to\\\\report-tools-key.json'"
     )
@@ -90,7 +90,7 @@ SCOPES = [
 
 class SecretManager:
     # TODO: USER_CONFIG - Mettre à jour avec votre ID de projet Google Cloud
-    PROJECT_ID: str = os.environ.get("GOOGLE_CLOUD_PROJECT", "patrickscriptproject")
+    PROJECT_ID: str = os.environ.get("GOOGLE_CLOUD_PROJECT", "XXXXXX")
 
     def __init__(self) -> None:
         pass
