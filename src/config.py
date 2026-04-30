@@ -53,6 +53,7 @@ def _warn_user_adc_if_no_key_file() -> None:
 
 # Constants
 SECRET_NAMES: Dict[str, str] = {
+    # TODO: USER_CONFIG - Mettre à jour avec les noms de vos secrets dans Google Secret Manager
     "CLIENT_ID": "amazon_client_id",
     "CLIENT_SECRET": "amazon_client_secret",
     "REFRESH_TOKEN": "amazon_refresh_token_{location}",
@@ -88,6 +89,7 @@ SCOPES = [
 
 
 class SecretManager:
+    # TODO: USER_CONFIG - Mettre à jour avec votre ID de projet Google Cloud
     PROJECT_ID: str = os.environ.get("GOOGLE_CLOUD_PROJECT", "patrickscriptproject")
 
     def __init__(self) -> None:

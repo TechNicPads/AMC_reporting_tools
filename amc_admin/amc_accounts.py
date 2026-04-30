@@ -47,7 +47,7 @@ if __name__ == "__main__":
     # Save to sheets
     if not df.empty:
         logger.info(f"Saving {len(df)} accounts to Google Sheet")
-        save_df_to_sheets("1ZQKZbCQ5XpFW7cCZj-0D2M00DikgAXx6Ud7BHvjz02A", "AMC Accounts", df)
+        save_df_to_sheets("13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw", "AMC Accounts", df)
     else:
         logger.warning("No AMC accounts found to save.")
     

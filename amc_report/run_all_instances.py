@@ -26,7 +26,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-SHEET_ID = "1ZQKZbCQ5XpFW7cCZj-0D2M00DikgAXx6Ud7BHvjz02A"
+# TODO: USER_CONFIG - Mettre à jour avec l'ID de votre propre Google Sheet
+SHEET_ID = "13SaW1pSc35zVjtAZCuTn-heiOaLZ5PmmbOEEC_oy_Bw"
 SHEET_NAME = "AMC Instances"
 
 QUERIES_DIR = Path(__file__).resolve().parents[1] / "queries"
@@ -49,6 +50,7 @@ NETWORK_ERRORS = (
     OSError,
 )
 
+# TODO: USER_CONFIG - Mettre à jour avec votre ID de projet Google Cloud
 BQ_PROJECT_ID = "patrickscriptproject"
 RUN_DATE = date(2026, 4, 28)
 
