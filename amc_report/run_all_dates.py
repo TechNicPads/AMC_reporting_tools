@@ -10,13 +10,13 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import requests.exceptions
 import pandas as pd
-from google.cloud import bigquery
+from src.bigquery_tools import prime_bigquery_client, upload_amc_report_dataframe
+from src.google_retry import call_with_google_retries
 from src.google_sheets import GoogleSheetsTools
-from src.config import AmazonConfig
 
 from amc_reports import Workflows
 from queries.query_datasets import QUERY_DATASETS
@@ -33,9 +33,9 @@ QUERIES_DIR = Path(__file__).resolve().parents[1] / "queries"
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "reports"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Respect API quotas by limiting concurrent workflows.
-MAX_WORKERS = 5
-MAX_QUERY_WORKERS = 9
+# Respect API quotas: lower concurrency than run_all_instances.py (multi-day × parallel queries).
+MAX_WORKERS_MULTI_DATE = 6
+MAX_QUERY_WORKERS_MULTI_DATE = 9
 POLL_SECONDS = 30
 POLL_TIMEOUT_SECONDS = 1800
 MAX_RETRIES = 3
@@ -43,14 +43,15 @@ RETRY_DELAY_SECONDS = 60
 
 NETWORK_ERRORS = (
     requests.exceptions.ConnectionError,
+    requests.exceptions.SSLError,
     requests.exceptions.Timeout,
     ConnectionError,
     OSError,
 )
 
 BQ_PROJECT_ID = "patrickscriptproject"
-START_DATE = date(2025, 1, 1)
-END_DATE = date(2026, 3, 14)
+START_DATE = date(2026, 3, 24)
+END_DATE = date(2026, 3, 30)
 
 
 def _sanitize_query_name(query_name: str) -> str:
@@ -180,6 +181,13 @@ def _run_instance_inner(
             break
         if status in {"FAILED", "ERROR"}:
             raise RuntimeError(f"Workflow failed for {instance['instance_id']}: {status_info}")
+        if status == "REJECTED":
+            logger.warning(
+                "Workflow REJECTED for instance %s query %s. Deleting workflow and retrying.",
+                instance["instance_id"], query_name,
+            )
+            workflows.safe_delete_workflow(workflow_id)
+            raise RuntimeError(f"Workflow REJECTED for {instance['instance_id']} ({query_name})")
         logger.info(
             "Instance %s query %s status %s. Waiting %s seconds.",
             instance["instance_id"],
@@ -223,57 +231,14 @@ def _upload_to_bigquery(
     query_name: str,
     dataset_id: str,
 ) -> None:
-    client = bigquery.Client(project=BQ_PROJECT_ID)
-    table_id = f"{BQ_PROJECT_ID}.{dataset_id}.{_sanitize_table_name(instance_name, query_name)}"
-
-    date_column = "ev_date" if "ev_date" in df.columns else "date"
-    if date_column in df.columns:
-        df[date_column] = pd.to_datetime(df[date_column], errors="coerce").dt.date
-    if "run_date" in df.columns:
-        df["run_date"] = pd.to_datetime(df["run_date"], errors="coerce").dt.date
-    if "frequency_buckets" in df.columns:
-        df["frequency_buckets"] = df["frequency_buckets"].astype(str)
-    for col in ("advertiser", "tracked_asin"):
-        if col in df.columns:
-            df[col] = df[col].astype(str)
-
-    # Ensure table exists before delete/append.
-    try:
-        client.get_table(table_id)
-    except Exception:
-        job_config = bigquery.LoadJobConfig(
-            autodetect=True,
-            write_disposition="WRITE_TRUNCATE",
-        )
-        client.load_table_from_dataframe(df, table_id, job_config=job_config).result()
-
-    run_date_val = df["run_date"].iloc[0] if "run_date" in df.columns else None
-    if run_date_val is not None:
-        delete_sql = f"""
-        DELETE FROM `{table_id}`
-        WHERE run_date = @run_date
-          AND instance_id = @instance_id
-        """
-        job_config = bigquery.QueryJobConfig(
-            query_parameters=[
-                bigquery.ScalarQueryParameter("run_date", "DATE", run_date_val),
-                bigquery.ScalarQueryParameter("instance_id", "STRING", str(instance_id)),
-            ]
-        )
-        client.query(delete_sql, job_config=job_config).result()
-        logger.info(
-            "Deleted existing rows for instance_id=%s run_date=%s from %s",
-            instance_id, run_date_val, table_id,
-        )
-
-    job_config = bigquery.LoadJobConfig(
-        autodetect=True,
-        write_disposition="WRITE_APPEND",
-        schema_update_options=[bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION],
+    upload_amc_report_dataframe(
+        df,
+        project_id=BQ_PROJECT_ID,
+        dataset_id=dataset_id,
+        table_name=_sanitize_table_name(instance_name, query_name),
+        instance_id=instance_id,
+        query_name=query_name,
     )
-    load_job = client.load_table_from_dataframe(df, table_id, job_config=job_config)
-    load_job.result()
-    logger.info("Uploaded %s rows to %s", len(df), table_id)
 
 
 def _run_query(
@@ -295,10 +260,10 @@ def _run_query(
         "Starting query %s for %s instances with max_workers=%s",
         query_name,
         len(instances),
-        MAX_WORKERS,
+        MAX_WORKERS_MULTI_DATE,
     )
 
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS_MULTI_DATE) as executor:
         futures = {
             executor.submit(_run_instance, inst, query_name, sql_query, dataset_id, custom_parameters, run_date): inst
             for inst in instances
@@ -313,21 +278,25 @@ def _run_query(
 
 
 def main() -> None:
-    sheets = GoogleSheetsTools(SHEET_ID)
-    rows = sheets.read_sheet(SHEET_NAME, "A1:G")
+    def _read_instances_sheet() -> List[List[Any]]:
+        sheets = GoogleSheetsTools(SHEET_ID)
+        return sheets.read_sheet(SHEET_NAME, "A1:G")
+
+    rows = call_with_google_retries(
+        _read_instances_sheet,
+        operation_name="Google Sheets read AMC Instances",
+    )
     instances = _parse_instances(rows)
     if not instances:
         raise RuntimeError("No instances found in sheet")
+
+    prime_bigquery_client(BQ_PROJECT_ID)
 
     current_date = END_DATE
     while current_date >= START_DATE:
         logger.info("=== Processing date: %s ===", current_date.isoformat())
 
-        # Force Amazon token refresh by clearing the cache before each date
-        AmazonConfig._token_cache.clear()
-        logger.info("Cleared Amazon token cache for fresh authentication")
-
-        with ThreadPoolExecutor(max_workers=MAX_QUERY_WORKERS) as query_executor:
+        with ThreadPoolExecutor(max_workers=MAX_QUERY_WORKERS_MULTI_DATE) as query_executor:
             query_futures = {
                 query_executor.submit(_run_query, sql_filename, query_config, instances, current_date): sql_filename
                 for sql_filename, query_config in QUERY_DATASETS.items()

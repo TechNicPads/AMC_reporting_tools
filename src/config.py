@@ -1,5 +1,7 @@
 import logging
+import os
 import requests
+import threading
 import time
 
 from googleapiclient.discovery import build
@@ -15,6 +17,37 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+_USER_ADC_WARNING_EMITTED = False
+
+
+def _credentials_from_application_default_json() -> Optional[service_account.Credentials]:
+    """If GOOGLE_APPLICATION_CREDENTIALS points to a service account key file, load it."""
+    path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+    if not path or not os.path.isfile(path):
+        return None
+    return service_account.Credentials.from_service_account_file(
+        path,
+        scopes=["https://www.googleapis.com/auth/cloud-platform"],
+    )
+
+
+def _warn_user_adc_if_no_key_file() -> None:
+    global _USER_ADC_WARNING_EMITTED
+    if _USER_ADC_WARNING_EMITTED:
+        return
+    if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+        return
+    _USER_ADC_WARNING_EMITTED = True
+    logger.warning(
+        "GOOGLE_APPLICATION_CREDENTIALS is not set. Google clients (Secret Manager, etc.) "
+        "fall back to user Application Default Credentials. That path uses oauth2.googleapis.com "
+        "refresh_token and often fails with SSLEOFError on Windows (especially Python 3.14). "
+        "Fix: download a JSON key for your service account (e.g. report-tools@patrickscriptproject.iam.gserviceaccount.com), "
+        "then in PowerShell before running the script: "
+        "$env:GOOGLE_APPLICATION_CREDENTIALS='C:\\\\path\\\\to\\\\report-tools-key.json'"
+    )
+
 
 # Constants
 SECRET_NAMES: Dict[str, str] = {
@@ -71,7 +104,12 @@ class SecretManager:
             Exception: For other unexpected errors
         """
         try:
-            client = secretmanager.SecretManagerServiceClient()
+            creds = _credentials_from_application_default_json()
+            if creds is not None:
+                client = secretmanager.SecretManagerServiceClient(credentials=creds)
+            else:
+                _warn_user_adc_if_no_key_file()
+                client = secretmanager.SecretManagerServiceClient()
             name = f"projects/{self.google_project_id}/secrets/{secret_id}/versions/{version_id}"
             logger.debug(f"Attempting to access secret: {secret_id}")
             response = client.access_secret_version(request={"name": name})
@@ -100,6 +138,15 @@ class AmazonConfig(SecretManager):
     AMAZON_AUTH_GRANT_URL = "https://{domain}amazon.com/ap/oa"
     AMAZON_TOKEN_URL = "https://api.amazon{domain}/auth/o2/token"
     _token_cache: Dict[str, Dict[str, float | str]] = {}
+    _token_refresh_locks: Dict[str, threading.Lock] = {}
+    _token_refresh_locks_mutex = threading.Lock()
+
+    @classmethod
+    def _token_refresh_lock(cls, location: str) -> threading.Lock:
+        with cls._token_refresh_locks_mutex:
+            if location not in cls._token_refresh_locks:
+                cls._token_refresh_locks[location] = threading.Lock()
+            return cls._token_refresh_locks[location]
 
     def __init__(self, location: str) -> None:
         """
@@ -144,39 +191,46 @@ class AmazonConfig(SecretManager):
                 if time.time() < expires_at:
                     return str(cached.get("token"))
 
-            data = {
-                "grant_type": "refresh_token",
-                "client_id": self.access_secret_version(SECRET_NAMES["CLIENT_ID"]),
-                "client_secret": self.access_secret_version(SECRET_NAMES["CLIENT_SECRET"]),
-                "refresh_token": self.access_secret_version(SECRET_NAMES["REFRESH_TOKEN"].format(location=self.location))
-            }
-            headers = {"Content-Type": "application/x-www-form-urlencoded"}
-            
-            logger.info(f"Requesting new access token for {self.location} region")
-            response = requests.post(
-                AmazonConfig.AMAZON_TOKEN_URL.format(domain = ".co.uk" if self.location == "eu" else ".co.jp" if self.location == "fe" else ".com"),
-                data=data,
-                headers=headers,
-                timeout=180
-            )
-            response.raise_for_status()
+            with self._token_refresh_lock(self.location):
+                cached = self._token_cache.get(self.location)
+                if cached:
+                    expires_at = float(cached.get("expires_at", 0))
+                    if time.time() < expires_at:
+                        return str(cached.get("token"))
 
-            token_data = response.json()
+                data = {
+                    "grant_type": "refresh_token",
+                    "client_id": self.access_secret_version(SECRET_NAMES["CLIENT_ID"]),
+                    "client_secret": self.access_secret_version(SECRET_NAMES["CLIENT_SECRET"]),
+                    "refresh_token": self.access_secret_version(SECRET_NAMES["REFRESH_TOKEN"].format(location=self.location))
+                }
+                headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
-            if "access_token" not in token_data:
-                raise ValueError("No access token in response")
-            
-            logger.info("Successfully obtained new access token")
+                logger.info(f"Requesting new access token for {self.location} region")
+                response = requests.post(
+                    AmazonConfig.AMAZON_TOKEN_URL.format(domain = ".co.uk" if self.location == "eu" else ".co.jp" if self.location == "fe" else ".com"),
+                    data=data,
+                    headers=headers,
+                    timeout=180
+                )
+                response.raise_for_status()
 
-            access_token = token_data["access_token"]
-            expires_in = float(token_data.get("expires_in", 3600))
-            # Refresh a bit early to avoid edge expiration.
-            self._token_cache[self.location] = {
-                "token": access_token,
-                "expires_at": time.time() + max(expires_in - 60, 0),
-            }
+                token_data = response.json()
 
-            return access_token
+                if "access_token" not in token_data:
+                    raise ValueError("No access token in response")
+
+                logger.info("Successfully obtained new access token")
+
+                access_token = token_data["access_token"]
+                expires_in = float(token_data.get("expires_in", 3600))
+                # Refresh a bit early to avoid edge expiration.
+                self._token_cache[self.location] = {
+                    "token": access_token,
+                    "expires_at": time.time() + max(expires_in - 60, 0),
+                }
+
+                return access_token
 
         except RequestException as e:
             logger.error(f"Failed to get access token for {self.location} region: {str(e)}")
@@ -331,6 +385,41 @@ class GoogleCreds(SecretManager):
         """
         self._credentials = None
         logger.debug("Cleared cached credentials")
+
+
+_bigquery_sa_cache: Optional[service_account.Credentials] = None
+_bigquery_sa_lock = threading.Lock()
+
+
+def get_bigquery_service_account_credentials() -> service_account.Credentials:
+    """
+    Credentials for BigQuery.
+
+    1) If ``GOOGLE_APPLICATION_CREDENTIALS`` is set to a service account JSON key file, use it
+       (recommended on Windows / Python 3.14 to avoid user OAuth refresh to oauth2.googleapis.com).
+    2) Else load the same JSON as Sheets from Secret Manager ``tech_service_account`` (requires
+       Secret Manager access via ADC or step 1 for the first call).
+    """
+    global _bigquery_sa_cache
+    with _bigquery_sa_lock:
+        if _bigquery_sa_cache is None:
+            file_creds = _credentials_from_application_default_json()
+            if file_creds is not None:
+                _bigquery_sa_cache = file_creds
+                logger.info(
+                    "BigQuery credentials loaded from GOOGLE_APPLICATION_CREDENTIALS (%s)",
+                    os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
+                )
+            else:
+                _warn_user_adc_if_no_key_file()
+                helper = GoogleCreds(
+                    "sheets",
+                    "v4",
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
+                )
+                _bigquery_sa_cache = helper.create_credentials()
+                logger.info("BigQuery credentials loaded from Secret Manager (tech_service_account)")
+        return _bigquery_sa_cache
 
 
 if __name__ == "__main__":
