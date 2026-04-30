@@ -54,7 +54,6 @@ SELECT
   i.advertiser,
   i.advertiser_id,
   i.campaign,
-  i.entity_id,
   i.campaign_id,
   SUM(i.total_cost) / 1e5 AS total_cost,
   SUM(cl.clicks) AS clicks,
@@ -73,5 +72,4 @@ GROUP BY
   i.advertiser,
   i.advertiser_id,
   i.campaign,
-  i.entity_id,
   i.campaign_id

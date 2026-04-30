@@ -34,8 +34,8 @@ OUTPUT_DIR = Path(__file__).resolve().parents[1] / "reports"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Respect API quotas: lower concurrency than run_all_instances.py (multi-day × parallel queries).
-MAX_WORKERS_MULTI_DATE = 6
-MAX_QUERY_WORKERS_MULTI_DATE = 9
+MAX_WORKERS_MULTI_DATE = 5
+MAX_QUERY_WORKERS_MULTI_DATE = 10
 POLL_SECONDS = 30
 POLL_TIMEOUT_SECONDS = 1800
 MAX_RETRIES = 3
@@ -50,8 +50,8 @@ NETWORK_ERRORS = (
 )
 
 BQ_PROJECT_ID = "patrickscriptproject"
-START_DATE = date(2026, 3, 24)
-END_DATE = date(2026, 3, 30)
+START_DATE = date(2026, 4, 1)
+END_DATE = date(2026, 4, 27)
 
 
 def _sanitize_query_name(query_name: str) -> str:

@@ -50,7 +50,7 @@ NETWORK_ERRORS = (
 )
 
 BQ_PROJECT_ID = "patrickscriptproject"
-RUN_DATE = date(2026, 4, 29)
+RUN_DATE = date(2026, 4, 28)
 
 def _sanitize_query_name(query_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_\\-]", "_", query_name.strip()).lower()
@@ -281,7 +281,8 @@ def main() -> None:
 
     def _read_instances_sheet() -> List[List[Any]]:
         sheets = GoogleSheetsTools(SHEET_ID)
-        return sheets.read_sheet(SHEET_NAME, "A1:G")
+        rows_data = sheets.read_sheet(SHEET_NAME, "A1:G")
+        return rows_data
 
     rows = call_with_google_retries(
         _read_instances_sheet,
